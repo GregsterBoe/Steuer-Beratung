@@ -1,7 +1,8 @@
 """Einleseschicht für die Kanzlei-Excel mit einem Blatt je Kostenstelle.
 
-Jedes Blatt folgt der DATEV-BWA Form 01: Spalte B trägt die BWA-Zeilennummer,
-die Kopfzeile die Spaltenjahre. Gelesen wird die Jahresspalte des Basisjahrs,
+Jedes Blatt folgt der DATEV-BWA Form 01 oder dem Objektschema der Kanzlei (1002
+Mieteinnahmen …), das beim Einlesen auf Form 01 übersetzt wird: Spalte B trägt die
+Zeilennummer, die Kopfzeile die Spaltenjahre. Gelesen wird die Jahresspalte des Basisjahrs,
 gesucht wird über die BWA-Nummer, nie über die Zeilenposition.
 
 Ändert sich das Quellformat, wird nur dieses Modul angepasst (Projektplan, Abschnitt 16).
@@ -42,6 +43,29 @@ BWA_ERHALTUNG = (1250,)
 BWA_AUSGABEN = (1100, 1120, 1140, 1150, 1160, 1180, 1200, 1220, 1260)
 BWA_ABSCHREIBUNG = (1240,)  # Basisjahr: Abgleich; Planjahre mit Wert: AfA-Plan
 BWA_ZINSEN = (1310,)        # Zinsaufwand der Darlehen des Objekts
+# Objektschema der Kanzlei (erkannt an 1002 „Mieteinnahmen“): Quell-Nr. -> BWA-Zeile
+# Form 01; mehrere Quellzeilen auf derselben BWA-Zeile werden addiert. Nicht genannte
+# Nummern (Summen, Gewinn, Steuern, AfA-Rückrechnung, Tilgung, Liquidität, Baukosten,
+# 1103 Allg. Verwaltungskosten) werden nicht gelesen.
+OBJEKTSCHEMA_KENNUNG = (1002, "mieteinnahmen")
+OBJEKTSCHEMA = {
+    1002: 1020,   # Mieteinnahmen
+    1003: 1120,   # Grundstücksaufwendungen -> Raumkosten
+    1004: 1310,   # Finanzierungskosten -> Zinsaufwand
+    1005: 1250,   # Reparaturen
+    1006: 1260,   # sonstiger Aufwand
+    1007: 1240,   # Abschreibung
+    1170: 1100,   # Personalkosten
+    1171: 1120,   # Miete -> Raumkosten
+    1172: 1150,   # Beiträge, Gebühren
+    1173: 1200,   # Werbe- und Reisekosten
+    1174: 1260,   # Porto, Telefon
+    1175: 1260,   # Rechts- und Beratungskosten
+    1176: 1260,   # Buchhaltung, Jahresabschluss
+    1177: 1260,   # Nebenkosten Geldverkehr
+    1179: 1260,   # sonstige Aufwendungen
+    1180: 1310,   # Zinsen -> Zinsaufwand
+}
 # Neukauf-Kostenstellen: Position im Blatt Neukauf-KSt -> BWA-Zeilen
 NEUKAUF_POSITIONEN = {"miete": BWA_MIETE, "einnahmen": BWA_EINNAHMEN,
                       "erhaltung": BWA_ERHALTUNG, "ausgaben": BWA_AUSGABEN}
@@ -108,30 +132,49 @@ def _jahresspalte(ws, basisjahr: int) -> Optional[int]:
 
 
 def _bwa_zeilen(ws) -> dict:
-    zeilen = {}
+    """BWA-Nr. (Form 01) -> Liste der Blattzeilen, die auf sie gehen.
+
+    Im Objektschema der Kanzlei werden die Nummern über OBJEKTSCHEMA übersetzt; dort nicht
+    genannte Zeilen entfallen, damit gleiche Nummern anderer Bedeutung (1240 Tilgungen)
+    nicht als BWA-Zeile zählen.
+    """
+    roh = []
     for zeile in range(KOPFZEILE + 1, ws.max_row + 1):
         nr = ws.cell(row=zeile, column=SPALTE_NR).value
-        if isinstance(nr, (int, float)):
-            zeilen[int(nr)] = zeile
+        if isinstance(nr, (int, float)) and not isinstance(nr, bool):
+            roh.append((int(nr), zeile))
+    kenn_nr, kenn_text = OBJEKTSCHEMA_KENNUNG
+    objektschema = any(
+        nr == kenn_nr and str(ws.cell(row=zeile, column=SPALTE_TEXT).value or "")
+        .strip().lower().startswith(kenn_text) for nr, zeile in roh)
+    zeilen = {}
+    for nr, zeile in roh:
+        if objektschema:
+            if nr not in OBJEKTSCHEMA:
+                continue
+            zeilen.setdefault(OBJEKTSCHEMA[nr], []).append(zeile)
+        else:
+            zeilen[nr] = [zeile]   # Form 01: letzte Zeile je Nummer, wie bisher
     return zeilen
 
 
 def _summe(ws, ws_formeln, zeilen: dict, nummern: tuple, spalte: int) -> float:
     summe = 0.0
     for nr in nummern:
-        if nr not in zeilen:
-            continue
-        wert = ws.cell(row=zeilen[nr], column=spalte).value
-        if wert is None:
-            formel = ws_formeln.cell(row=zeilen[nr], column=spalte).value
-            if isinstance(formel, str) and formel.startswith("="):
+        for zeile in zeilen.get(nr, ()):
+            quelle = ws.cell(row=zeile, column=SPALTE_NR).value
+            wert = ws.cell(row=zeile, column=spalte).value
+            if wert is None:
+                formel = ws_formeln.cell(row=zeile, column=spalte).value
+                if isinstance(formel, str) and formel.startswith("="):
+                    raise EinleseFehler(
+                        f"Blatt {ws.title!r}, Nr. {quelle}: Formel ohne berechneten Wert. "
+                        "Datei in Excel öffnen, speichern und erneut einlesen.")
+                continue
+            if not isinstance(wert, (int, float)):
                 raise EinleseFehler(
-                    f"Blatt {ws.title!r}, BWA {nr}: Formel ohne berechneten Wert. "
-                    "Datei in Excel öffnen, speichern und erneut einlesen.")
-            continue
-        if not isinstance(wert, (int, float)):
-            raise EinleseFehler(f"Blatt {ws.title!r}, BWA {nr}: kein Zahlenwert ({wert!r})")
-        summe += wert
+                    f"Blatt {ws.title!r}, Nr. {quelle}: kein Zahlenwert ({wert!r})")
+            summe += wert
     return summe
 
 
@@ -156,11 +199,13 @@ def _ist_spalten(ws, basisjahr: int) -> dict:
 def _ist_werte(ws, zeilen: dict, basisjahr: int) -> dict:
     spalten = _ist_spalten(ws, basisjahr)
     ist = {}
-    for nr, zeile in zeilen.items():
-        werte = {ziel: ws.cell(row=zeile, column=quelle).value
-                 for quelle, ziel in spalten.items()}
-        werte = {k: v for k, v in werte.items()
-                 if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    for nr, liste in zeilen.items():
+        werte = {}
+        for zeile in liste:
+            for quelle, ziel in spalten.items():
+                v = _zahl(ws.cell(row=zeile, column=quelle).value)
+                if v is not None:
+                    werte[ziel] = werte.get(ziel, 0.0) + v
         if werte:
             ist[nr] = werte
     return ist
@@ -176,8 +221,8 @@ def _plan_werte(ws, zeilen: dict, nummern: tuple, basisjahr: int) -> dict:
         jahr = _kopfjahr(zelle.value)
         if jahr is None or jahr <= basisjahr:
             continue
-        werte = [_zahl(ws.cell(row=zeilen[nr], column=zelle.column).value)
-                 for nr in nummern if nr in zeilen]
+        werte = [_zahl(ws.cell(row=zeile, column=zelle.column).value)
+                 for nr in nummern for zeile in zeilen.get(nr, ())]
         werte = [w for w in werte if w is not None]
         if werte:
             plan[jahr] = sum(werte)
