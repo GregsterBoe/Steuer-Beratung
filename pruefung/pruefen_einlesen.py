@@ -281,6 +281,54 @@ def main() -> int:
         except EinleseFehler:
             pruefe("Inventar-Nr. doppelt meldet Fehler", "EinleseFehler", "EinleseFehler")
 
+        # Objektschema der Kanzlei: andere Nummern, Übersetzung auf Form 01
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "KSt 7"
+        ws["B2"], ws["C2"] = "KSt 7", "Objekt 1 (14,16,18)"
+        ws["B4"], ws["C4"] = "Nr.", "Bezeichnung kurz"
+        ws["F4"], ws["G4"], ws["H4"], ws["I4"] = "Jahr 2025", "Jan–Nov 2026", "Plan 2026", \
+            "Plan 2027"
+        schema = [  # (Nr., Bezeichnung, Plan 2026)
+            (1002, "Mieteinnahmen", 100_000), (1003, "Grundstücksaufwendg", 5_000),
+            (1004, "Finanzierungskosten", 8_000), (1005, "Reparaturen", 7_000),
+            (1006, "so. Aufwand", 1_000), (1007, "Abschreibung", 20_000),
+            (1008, "Gesamtaufwendungen", 41_000), (1009, "Saldo", 59_000),
+            (1103, "Allgemeine Verw.Kost", 0), (1170, "Personalkosten", 3_000),
+            (1171, "Miete", 2_000), (1172, "Beiträge, Gebühren", 400),
+            (1173, "Werbe-u.Reisekosten", 300), (1174, "Porto, Telefon", 100),
+            (1175, "Rechts-u.Beratungsk.", 900), (1176, "Buchhaltg. Jahresab.", 1_200),
+            (1177, "Nebenkosten GV", 50), (1179, "Sonstige Aufwendung", 250),
+            (1180, "Zinsen", 600), (1190, "Summe", 9_000), (1201, "Gewinn", 50_000),
+            (1210, "%Steuern", 0.3), (1220, "Abschreibungen", 20_000),
+            (1240, "Tilgungen/Auszahlung", 30_000), (1260, "Liqui vor Entnahmen", 40_000),
+            (1280, "Baukosten", 0), (1320, "Summe", 40_000),
+            (1340, "Steuern 47,47%", 23_000), (1360, "Summe nach Steuern", 17_000),
+            (1370, "Bereits Entnommen", 5_000), (1380, "Summe nach Entnahmen", 12_000)]
+        for zeile, (nr, text, wert) in enumerate(schema, start=6):
+            ws.cell(row=zeile, column=2, value=nr)
+            ws.cell(row=zeile, column=3, value=text)
+            ws.cell(row=zeile, column=6, value=wert * 0.9)
+            ws.cell(row=zeile, column=8, value=wert)
+            if nr == 1002:
+                ws.cell(row=zeile, column=9, value=104_000)
+        kanzlei = tmp / "kanzlei.xlsx"
+        wb.save(kanzlei)
+        (lw,), _ = lese_kostenstellen(kanzlei, 2026)
+        pruefe("Objektschema: Miete aus 1002", lw.miete, 100_000.0)
+        pruefe("Objektschema: weitere Einnahmen fehlen -> 0", lw.weitere_einnahmen, 0.0)
+        pruefe("Objektschema: Erhaltung aus 1005", lw.erhaltung, 7_000.0)
+        pruefe("Objektschema: AfA nur aus 1007, nicht 1240 Tilgungen", lw.abschreibung,
+               20_000.0)
+        pruefe("Objektschema: Zinsen 1004 + 1180", lw.zinsen, 8_600.0)
+        pruefe("Objektschema: weitere Ausgaben 1003, 1006, 1170–1179", lw.weitere_ausgaben,
+               5_000.0 + 1_000 + 3_000 + 2_000 + 400 + 300 + 100 + 900 + 1_200 + 50 + 250)
+        pruefe("Objektschema: Raumkosten 1003 + 1171 in Vorjahr und Basisjahr addiert",
+               lw.ist[1120], {7: 6_300.0, 20: 7_000.0})
+        pruefe("Objektschema: Ist 1240 = Abschreibung 1007", lw.ist[1240][20], 20_000.0)
+        pruefe("Objektschema: Summen und Liquidität nicht gelesen",
+               sorted(lw.ist), [1020, 1100, 1120, 1150, 1200, 1240, 1250, 1260, 1310])
+
     print(f"\n{fehler} Abweichung(en)" if fehler else "\nAlle Prüfungen bestanden.")
     return 1 if fehler else 0
 
